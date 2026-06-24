@@ -1,0 +1,1390 @@
+package monoton.module.impl.combat;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Supplier;
+import java.util.function.ToDoubleFunction;
+import monoton.cmd.impl.TargetCmd;
+import monoton.control.Manager;
+import monoton.control.events.client.Event;
+import monoton.control.events.packet.EventPacket;
+import monoton.control.events.player.EventInput;
+import monoton.control.events.player.EventInteractEntity;
+import monoton.control.events.player.EventMotion;
+import monoton.control.events.player.EventPostUpdate;
+import monoton.control.events.player.EventUpdate;
+import monoton.control.events.render.EventRender;
+import monoton.module.TypeList;
+import monoton.module.api.Annotation;
+import monoton.module.api.Module;
+import monoton.module.settings.Setting;
+import monoton.module.settings.imp.BooleanOption;
+import monoton.module.settings.imp.ModeSetting;
+import monoton.module.settings.imp.MultiBoxSetting;
+import monoton.module.settings.imp.SliderSetting;
+import monoton.utils.math.AuraUtil;
+import monoton.utils.math.GCDUtil;
+import monoton.utils.math.MathUtil;
+import monoton.utils.math.RayTraceUtil;
+import monoton.utils.math.SensUtil;
+import monoton.utils.misc.TimerUtil;
+import monoton.utils.move.MoveUtil;
+import monoton.utils.other.RandUtils;
+import monoton.utils.other.StopWatch;
+import monoton.utils.world.InventoryUtils;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.SnowBlock;
+import net.minecraft.block.TrapDoorBlock;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.player.ClientPlayerEntity;
+import net.minecraft.enchantment.EnchantmentHelper;
+import net.minecraft.enchantment.Enchantments;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.MobEntity;
+import net.minecraft.entity.item.ArmorStandEntity;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.inventory.EquipmentSlotType;
+import net.minecraft.item.ArmorItem;
+import net.minecraft.item.AxeItem;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.network.IPacket;
+import net.minecraft.network.play.client.CEntityActionPacket;
+import net.minecraft.network.play.client.CUseEntityPacket;
+import net.minecraft.network.play.server.SPlaySoundEffectPacket;
+import net.minecraft.network.play.server.SPlayerPositionLookPacket;
+import net.minecraft.potion.Effects;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.util.Hand;
+import net.minecraft.util.SoundEvent;
+import net.minecraft.util.SoundEvents;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.BlockRayTraceResult;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.RayTraceContext;
+import net.minecraft.util.math.RayTraceResult;
+import net.minecraft.util.math.vector.Vector2f;
+import net.minecraft.util.math.vector.Vector3d;
+import ru.kotopushka.compiler.sdk.annotations.Compile;
+import we.are.nuym.initializer.NuymMain;
+
+@Annotation(
+   name = "Aura",
+   type = TypeList.Combat,
+   desc = "Бьёт женщин и детей"
+)
+public class Aura extends Module {
+   public static LivingEntity target;
+   public static Vector2f rotate;
+   public Vector2f visualRotate = new Vector2f(0.0F, 0.0F);
+   private long cachedCurrentTime;
+   private LivingEntity cachedPriorityTarget;
+   private String lastPriorityName;
+   private boolean isSpinning = false;
+   private boolean spinDirection = true;
+   private float spinProgress = 0.0F;
+   private final ModeSetting sortMode = new ModeSetting("Сортировать", "Умная", new String[]{"Умная", "Поле зрения", "Дистанция", "Здоровье"});
+   private final TimerUtil speedtopTimer = new TimerUtil();
+   public final ModeSetting rotationMode = new ModeSetting("Режим рот", "Grim", new String[]{"Grim", "Snap", "FunTime", "Spooky", "HolyWorld", "Sloth"});
+   private final MultiBoxSetting targets = new MultiBoxSetting("Выбор целей", new BooleanOption[]{new BooleanOption("Игроки", true), new BooleanOption("Голые", true), new BooleanOption("Мобы", false), new BooleanOption("Друзья", false), new BooleanOption("Невидимки", true), new BooleanOption("Голые невидимки", true)});
+   public static boolean obgon;
+   public final ModeSetting sprintMode = new ModeSetting("Режим спринта", "Обычный", new String[]{"Обычный", "Легитный"});
+   public static SliderSetting distance;
+   private final SliderSetting rotateDistance = new SliderSetting("Доп ротация", 0.0F, 0.0F, 3.0F, 0.1F);
+   private final SliderSetting elytrarotate = (new SliderSetting("Ротация на элитре", 12.5F, 0.0F, 64.0F, 0.5F)).setVisible($hello139_proxy140(this));
+   private final SliderSetting elytradist = (new SliderSetting("Элитра дистанция", 0.7F, 0.0F, 0.7F, 0.05F)).setVisible($hello140_proxy141(this));
+   public final ModeSetting correction = new ModeSetting("Корекция", "Свободная", new String[]{"Свободная", "Приследование", "Сфокусированная"});
+   boolean isRotated;
+   private final StopWatch stopWatch = new StopWatch();
+   public final MultiBoxSetting settings = new MultiBoxSetting("Настройки", new BooleanOption[]{new BooleanOption("Только критами", true), new BooleanOption("Отжимать щит", true), new BooleanOption("Ломать щит", true), new BooleanOption("Умные криты", false), new BooleanOption("Бить через стены", true), new BooleanOption("Не бить если ешь", true)});
+   public final BooleanOption rwbupas = (new BooleanOption("Бить через стены RW", true)).setVisible($hello141_proxy142(this));
+   float ticksUntilNextAttack;
+   private long cpsLimit = 0L;
+   public float speedtop = 0.0F;
+   private boolean activatedBooster = false;
+   public double speed = 0.0D;
+   private int attackCount = 0;
+   private boolean isSnappingUp = false;
+   private long snapStartTime = 0L;
+   private final long snapDuration = 150L;
+   private Vector2f snapStartRotation;
+   private int attacksBeforeSnap = 19;
+   private float lastYawJitter = 0.0F;
+   private float lastPitchJitter = 0.0F;
+   private boolean slothRaytraceNext = false;
+   private long lastAttackTime = 0L;
+   private boolean attackSoundReceived = false;
+   private static final long SOUND_WAIT_TIME = 160L;
+   private float oscillatorTime = 0.0F;
+   private final float OSCILLATOR_SPEED = 2.0F;
+   private final float YAW_AMPLITUDE;
+   private final float PITCH_AMPLITUDE;
+   public Vector2f clientRot;
+   float lastYaw;
+   float lastPitch;
+   private long timeOnGround;
+   private boolean wasOnGround;
+   private long lastJumpTime;
+   private final List<LivingEntity> validTargets;
+   private long lastTargetUpdate;
+   private static final long TARGET_UPDATE_INTERVAL = 100L;
+   private final Map<PlayerEntity, Double> armorCache;
+   private final Map<PlayerEntity, Long> armorCacheTime;
+   private static final long ARMOR_CACHE_TIME = 500L;
+
+   public Aura() {
+      this.YAW_AMPLITUDE = this.rotationMode.is("Sloth") ? 6.0F : 2.0F;
+      this.PITCH_AMPLITUDE = this.rotationMode.is("Sloth") ? 1.9F : 2.0F;
+      this.clientRot = null;
+      this.timeOnGround = 0L;
+      this.wasOnGround = false;
+      this.lastJumpTime = 0L;
+      this.validTargets = new ArrayList();
+      this.lastTargetUpdate = 0L;
+      this.armorCache = new ConcurrentHashMap();
+      this.armorCacheTime = new ConcurrentHashMap();
+      this.addSettings(new Setting[]{this.targets, this.sortMode, this.rotationMode, this.correction, distance, this.rotateDistance, this.sprintMode, this.elytrarotate, this.elytradist, this.settings, this.rwbupas});
+   }
+
+   public boolean onEvent(Event event) {
+      if (event instanceof EventInteractEntity) {
+         EventInteractEntity entity = (EventInteractEntity)event;
+         if (target != null) {
+            entity.setCancel(true);
+         }
+      }
+
+      if (event instanceof EventRender && this.rotationMode.is("Sloth") || this.rotationMode.is("HolyWorld")) {
+         this.updateVisualRotation();
+      }
+
+      if (event instanceof EventPacket) {
+         EventPacket e = (EventPacket)event;
+         this.onPacket(e);
+         if (e.getPacket() instanceof SPlayerPositionLookPacket) {
+            this.activatedBooster = true;
+         }
+      }
+
+      if (event instanceof EventInput) {
+         EventInput eventInput = (EventInput)event;
+         if (Manager.FUNCTION_MANAGER.freeCam.player == null) {
+            if (this.correction.is("Свободная")) {
+               float var10001;
+               if (Manager.FUNCTION_MANAGER.autoPotionFunction.isActivePotion) {
+                  Minecraft.getInstance();
+                  var10001 = Minecraft.player.rotationYaw;
+               } else {
+                  var10001 = rotate.x;
+               }
+
+               MoveUtil.fixMovement(eventInput, var10001);
+            } else if (this.correction.is("Приследование")) {
+               MoveUtil.fixMovementToTarget(eventInput, target);
+            }
+         }
+      }
+
+      label165: {
+         LivingEntity priorityTarget;
+         if (Manager.FUNCTION_MANAGER.packetCriticals.state) {
+            label162: {
+               Minecraft var10000 = mc;
+               if (!Minecraft.player.isPotionActive(Effects.SLOW_FALLING)) {
+                  var10000 = mc;
+                  if (!Minecraft.player.isPotionActive(Effects.LEVITATION)) {
+                     break label162;
+                  }
+               }
+
+               if (event instanceof EventPostUpdate) {
+                  EventPostUpdate e = (EventPostUpdate)event;
+                  this.cachedCurrentTime = System.currentTimeMillis();
+                  priorityTarget = this.findPriorityTarget();
+                  if (priorityTarget != null) {
+                     target = priorityTarget;
+                  } else if (target == null || !this.isValidTarget(target)) {
+                     target = this.findTarget();
+                  }
+
+                  if (target == null) {
+                     this.cpsLimit = System.currentTimeMillis();
+                     rotate = new Vector2f(Minecraft.player.rotationYaw, Minecraft.player.rotationPitch);
+                     this.speedtop = 0.0F;
+                     this.slothRaytraceNext = false;
+                     return false;
+                  }
+
+                  if (this.speedtopTimer.hasTimeElapsed(35L) && Minecraft.player.isElytraFlying()) {
+                     if (!this.activatedBooster) {
+                        this.speedtop += 1.0E-4F;
+                     }
+
+                     if (Minecraft.player.ticksExisted % 10 == 0) {
+                        this.speedtop -= 5.0E-4F;
+                     }
+
+                     if (this.speedtop > 0.0011F) {
+                        this.speedtop = 0.0F;
+                     }
+
+                     if (this.activatedBooster) {
+                        this.speedtop = 0.0F;
+                     }
+
+                     this.speedtopTimer.reset();
+                  }
+
+                  this.attackAndRotateOnEntity(target);
+               }
+               break label165;
+            }
+         }
+
+         if (event instanceof EventUpdate) {
+            EventUpdate updateEvent = (EventUpdate)event;
+            this.cachedCurrentTime = System.currentTimeMillis();
+            priorityTarget = this.findPriorityTarget();
+            if (priorityTarget != null) {
+               target = priorityTarget;
+            } else if (target == null || !this.isValidTarget(target)) {
+               target = this.findTarget();
+            }
+
+            if (target == null) {
+               this.cpsLimit = System.currentTimeMillis();
+               rotate = new Vector2f(Minecraft.player.rotationYaw, Minecraft.player.rotationPitch);
+               this.speedtop = 0.0F;
+               this.slothRaytraceNext = false;
+               return false;
+            }
+
+            if (this.speedtopTimer.hasTimeElapsed(35L) && Minecraft.player.isElytraFlying()) {
+               if (!this.activatedBooster) {
+                  this.speedtop += 1.0E-4F;
+               }
+
+               if (Minecraft.player.ticksExisted % 10 == 0) {
+                  this.speedtop -= 5.0E-4F;
+               }
+
+               if (this.speedtop > 0.0011F) {
+                  this.speedtop = 0.0F;
+               }
+
+               if (this.activatedBooster) {
+                  this.speedtop = 0.0F;
+               }
+
+               this.speedtopTimer.reset();
+            }
+
+            this.attackAndRotateOnEntity(target);
+         }
+      }
+
+      if (this.rotationMode.is("Sloth") && this.lastAttackTime > 0L) {
+         long timeSinceAttack = System.currentTimeMillis() - this.lastAttackTime;
+         if (timeSinceAttack > 160L && !this.attackSoundReceived) {
+            this.slothRaytraceNext = true;
+            this.lastAttackTime = 0L;
+         }
+      }
+
+      if (event instanceof EventMotion) {
+         EventMotion motionEvent = (EventMotion)event;
+         this.handleMotionEvent(motionEvent);
+      }
+
+      return false;
+   }
+
+   private void updateVisualRotation() {
+      if (target == null) {
+         this.visualRotate = new Vector2f(Minecraft.player.rotationYaw, Minecraft.player.rotationPitch);
+         this.oscillatorTime = 0.0F;
+      } else {
+         Vector3d targetPos = target.getPositionVec().add(0.0D, (double)target.getHeight() / 2.0D, 0.0D);
+         Minecraft var10000 = mc;
+         Vector3d playerPos = Minecraft.player.getEyePosition(1.0F);
+         Vector3d diff = targetPos.subtract(playerPos);
+         float targetYaw = (float)Math.toDegrees(Math.atan2(diff.z, diff.x)) - 90.0F;
+         float targetPitch = (float)(-Math.toDegrees(Math.atan2(diff.y, Math.hypot(diff.x, diff.z))));
+         float lerpFactor = 0.27F;
+         this.oscillatorTime += 0.05F;
+         float circlePhase = this.oscillatorTime * 2.0F;
+         float yawOsc = (float)((double)this.YAW_AMPLITUDE * Math.sin((double)circlePhase));
+         float pitchOsc = (float)((double)this.PITCH_AMPLITUDE * Math.cos((double)circlePhase));
+         targetYaw += yawOsc;
+         targetPitch += pitchOsc;
+         float yawDiff = MathHelper.wrapDegrees(targetYaw - this.visualRotate.x);
+         float pitchDiff = targetPitch - this.visualRotate.y;
+         float newYaw = this.visualRotate.x + yawDiff * lerpFactor;
+         float newPitch = MathHelper.clamp(this.visualRotate.y + pitchDiff * lerpFactor, -89.0F, 89.0F);
+         this.visualRotate = new Vector2f(newYaw, newPitch);
+      }
+   }
+
+   public double getScale(Vector3d position, double size) {
+      Vector3d cam = mc.getRenderManager().info.getProjectedView();
+      double distance = cam.distanceTo(position);
+      double fov = mc.gameRenderer.getFOVModifier(mc.getRenderManager().info, mc.getRenderPartialTicks(), true);
+      return Math.max(10.0D, 1000.0D / distance) * (size / 30.0D) / (fov == 70.0D ? 1.0D : fov / 70.0D);
+   }
+
+   private void handleMotionEvent(EventMotion motionEvent) {
+      if (target != null && !Manager.FUNCTION_MANAGER.autoPotionFunction.isActivePotion) {
+         float yaw = rotate.x;
+         float pitch = rotate.y;
+         motionEvent.setYaw(yaw);
+         motionEvent.setPitch(pitch);
+         Minecraft var10000;
+         if (!this.rotationMode.is("Sloth") && !this.rotationMode.is("HolyWorld")) {
+            var10000 = mc;
+            Minecraft.player.rotationYawHead = yaw;
+            var10000 = mc;
+            Minecraft.player.renderYawOffset = yaw;
+            var10000 = mc;
+            Minecraft.player.rotationPitchHead = pitch;
+         } else {
+            var10000 = mc;
+            Minecraft.player.rotationYawHead = this.visualRotate.x;
+            var10000 = mc;
+            Minecraft.player.renderYawOffset = this.visualRotate.x;
+            var10000 = mc;
+            Minecraft.player.rotationPitchHead = this.visualRotate.y;
+         }
+
+      }
+   }
+
+   private void attackAndRotateOnEntity(LivingEntity target) {
+      this.isRotated = true;
+      Vector3d vec = AuraUtil.calculateTargetVector(target);
+      Minecraft var10000;
+      if (Manager.FUNCTION_MANAGER.elytraMotion.state) {
+         var10000 = mc;
+         if (Minecraft.player.isElytraFlying() && this.getDistance(target) <= (double)Manager.FUNCTION_MANAGER.elytraMotion.distancie.getValue().floatValue()) {
+            boolean shouldPredictElytra = target.isElytraFlying() && Manager.FUNCTION_MANAGER.elyrtaPredict.state && Manager.FUNCTION_MANAGER.elyrtaPredict.canPredict(target);
+            if (!shouldPredictElytra) {
+               var10000 = mc;
+               Minecraft.player.setVelocity(0.0D, 0.0D, 0.0D);
+            }
+         }
+      }
+
+      if (Minecraft.player.isElytraFlying() && target.isElytraFlying() && Manager.FUNCTION_MANAGER.elyrtaPredict.state) {
+         this.rotationAngles(target);
+      } else {
+         float yawToTarget = (float)MathHelper.wrapDegrees(Math.toDegrees(Math.atan2(vec.z, vec.x)) - 90.0D);
+         float pitchToTarget = (float)(-Math.toDegrees(Math.atan2(vec.y, Math.hypot(vec.x, vec.z))));
+         float yawDelta = MathHelper.wrapDegrees(yawToTarget - rotate.x);
+         float pitchDelta = MathHelper.wrapDegrees(pitchToTarget - rotate.y);
+         int roundedYaw = (int)yawDelta;
+         boolean elytraFly = false;
+         float rotationYawSpeed = 300.0F;
+         float rotationPitchSpeed = 300.0F;
+         float clampedYaw = Math.min(Math.max((float)Math.abs((long)yawDelta), 0.0F), rotationYawSpeed);
+         float clampedPitch = Math.max((float)Math.abs((long)pitchDelta), 0.0F);
+         float gcd = SensUtil.getGCDValue();
+         vec = vec.add(target.getPosX() - target.lastTickPosX, target.getPosY() - target.lastTickPosY, target.getPosZ() - target.lastTickPosZ);
+         float yaw;
+         float pitch;
+         if (Minecraft.player.isElytraFlying()) {
+            if (this.shouldAttack(target)) {
+               if (this.settings.get(5) && Minecraft.player.isHandActive() && !Minecraft.player.isBlocking()) {
+                  return;
+               }
+
+               this.attackEntityAndSwing(target);
+            }
+
+            if (this.rotationMode.is("Sloth")) {
+               Vector3d futurePos = target.getPositionVec().add(0.0D, (double)target.getHeight() / 2.0D, 0.0D);
+               var10000 = mc;
+               Vector3d eyePos = Minecraft.player.getEyePosition(1.0F);
+               Vector3d motionDir = target.getMotion().normalize();
+               Vector3d perpendicular = (new Vector3d(-motionDir.z, 0.0D, motionDir.x)).normalize();
+               double offset = (ThreadLocalRandom.current().nextDouble() - 0.5D) * 2.0D;
+               Vector3d offsetPos = futurePos.add(perpendicular.scale(offset));
+               Vector3d direction = offsetPos.subtract(eyePos);
+               yaw = (float)Math.toDegrees(Math.atan2(direction.z, direction.x)) - 90.0F;
+               pitch = (float)(-Math.toDegrees(Math.atan2(direction.y, Math.hypot(direction.x, direction.z))));
+               float time = (float)(System.currentTimeMillis() % 4000L) / 4000.0F * 360.0F;
+               yaw += (float)Math.sin((double)(time * 0.02F)) * 1.5F;
+               pitch += (float)Math.cos((double)(time * 0.018F)) * 1.3F;
+               pitch = MathHelper.clamp(pitch, -89.9F, 89.9F);
+               gcd = SensUtil.getGCDValue();
+               yaw -= (yaw - rotate.x) % gcd;
+               pitch -= (pitch - rotate.y) % gcd;
+               rotate = new Vector2f(yaw, pitch);
+               this.lastYaw = yaw;
+               this.lastPitch = pitch;
+            } else {
+               yaw = rotate.x + (yawDelta > 0.0F ? clampedYaw : -clampedYaw);
+               pitch = MathHelper.clamp(rotate.y + (pitchDelta > 0.0F ? clampedPitch : -clampedPitch), -89.0F, 89.0F);
+               yaw -= (yaw - rotate.x) % gcd;
+               pitch -= (pitch - rotate.y) % gcd;
+               rotate = new Vector2f(yaw, pitch);
+               this.lastYaw = clampedYaw;
+               this.lastPitch = clampedPitch;
+            }
+         } else {
+            switch(this.rotationMode.getIndex()) {
+            case 0:
+               if (this.shouldAttack(target)) {
+                  this.attackEntityAndSwing(target);
+               }
+
+               yawToTarget = (float)MathHelper.wrapDegrees(Math.toDegrees(Math.atan2(vec.z, vec.x)) - 90.0D);
+               pitchToTarget = (float)(-Math.toDegrees(Math.atan2(vec.y, Math.hypot(vec.x, vec.z))));
+               yawDelta = MathHelper.wrapDegrees(yawToTarget - rotate.x);
+               pitchDelta = MathHelper.wrapDegrees(pitchToTarget - rotate.y);
+               clampedYaw = Math.max(Math.abs(yawDelta), 0.0F);
+               clampedPitch = Math.max(Math.abs(pitchDelta), 0.0F);
+               yaw = rotate.x + (yawDelta > 0.0F ? clampedYaw : -clampedYaw);
+               pitch = MathHelper.clamp(rotate.y + (pitchDelta > 0.0F ? clampedPitch : -clampedPitch), -89.0F, 89.0F);
+               gcd = SensUtil.getGCDValue();
+               yaw -= (yaw - rotate.x) % gcd;
+               pitch -= (pitch - rotate.y) % gcd;
+               rotate = new Vector2f(yaw, pitch);
+               break;
+            case 1:
+               if (this.shouldAttack(target)) {
+                  if (this.settings.get(5) && Minecraft.player.isHandActive() && !Minecraft.player.isBlocking()) {
+                     return;
+                  }
+
+                  this.attackEntityAndSwing(target);
+               }
+
+               if (this.ticksUntilNextAttack > 0.0F) {
+                  this.setRotation(target, false);
+                  --this.ticksUntilNextAttack;
+               } else {
+                  rotate = new Vector2f(Minecraft.player.rotationYaw, Minecraft.player.rotationPitch);
+               }
+               break;
+            case 2:
+               if (this.shouldAttack(target) && this.isWithinFOV(90.0F)) {
+                  if (this.settings.get(5) && Minecraft.player.isHandActive() && !Minecraft.player.isBlocking()) {
+                     return;
+                  }
+
+                  this.attackEntityAndSwing(target);
+               }
+
+               if (this.ticksUntilNextAttack > 0.0F) {
+                  this.setRotation(target, false);
+                  --this.ticksUntilNextAttack;
+               } else {
+                  rotate = new Vector2f(Minecraft.player.rotationYaw, Minecraft.player.rotationPitch);
+               }
+               break;
+            case 3:
+               if (this.shouldAttack(target)) {
+                  this.attackEntityAndSwing(target);
+               }
+
+               this.spookyTimeRotation();
+               break;
+            case 4:
+               if (this.shouldAttack(target)) {
+                  if (this.settings.get(5) && Minecraft.player.isHandActive() && !Minecraft.player.isBlocking()) {
+                     return;
+                  }
+
+                  this.attackEntityAndSwing(target);
+               }
+
+               if (this.ticksUntilNextAttack > 0.0F) {
+                  this.hollyworld(target, false);
+                  --this.ticksUntilNextAttack;
+               } else {
+                  rotate = new Vector2f(Minecraft.player.rotationYaw + ThreadLocalRandom.current().nextFloat(-3.0F, 3.0F), Minecraft.player.rotationPitch + ThreadLocalRandom.current().nextFloat(-3.0F, 3.0F));
+               }
+               break;
+            case 5:
+               Minecraft var10001 = mc;
+               double var27 = vec.z - Minecraft.player.getPosZ();
+               Minecraft var10002 = mc;
+               double yawToTarget2 = Math.toDegrees(Math.atan2(var27, vec.x - Minecraft.player.getPosX())) - 90.0D;
+               double yawDiff2 = (double)Math.abs(MathHelper.wrapDegrees((float)yawToTarget2 - rotate.x));
+               if (yawDiff2 <= 180.0D) {
+                  if (this.shouldAttack(target)) {
+                     if (this.settings.get(5) && Minecraft.player.isHandActive() && !Minecraft.player.isBlocking()) {
+                        return;
+                     }
+
+                     this.attackEntityAndSwing(target);
+                  }
+
+                  yaw = Minecraft.player.rotationYaw;
+                  pitch = Minecraft.player.rotationPitch;
+                  rotate = new Vector2f(yaw, pitch);
+               }
+            }
+         }
+      }
+
+   }
+
+   private boolean isWithinFOV(float fov) {
+      Minecraft var10000 = mc;
+      float yaw = Minecraft.player.rotationYaw;
+      var10000 = mc;
+      float pitch = Minecraft.player.rotationPitch;
+      double radYaw = Math.toRadians((double)yaw);
+      double radPitch = Math.toRadians((double)pitch);
+      double x = -Math.sin(radYaw) * Math.cos(radPitch);
+      double y = -Math.sin(radPitch);
+      double z = Math.cos(radYaw) * Math.cos(radPitch);
+      Vector3d playerLookDirection = new Vector3d(x, y, z);
+      Vector3d targetPosition = new Vector3d(target.getPosX(), target.getPosY(), target.getPosZ());
+      Minecraft var10002 = mc;
+      double var24 = Minecraft.player.getPosX();
+      Minecraft var10003 = mc;
+      double var25 = Minecraft.player.getPosY();
+      Minecraft var10004 = mc;
+      Vector3d playerPosition = new Vector3d(var24, var25, Minecraft.player.getPosZ());
+      Vector3d targetDirection = targetPosition.subtract(playerPosition).normalize();
+      double dotProduct = playerLookDirection.dotProduct(targetDirection);
+      double angle = Math.acos(dotProduct);
+      double angleInDegrees = Math.toDegrees(angle);
+      return angleInDegrees <= (double)(fov / 2.0F);
+   }
+
+   @Compile
+   private native void spookyTimeRotation();
+
+   public void rotationAngles(LivingEntity target) {
+      if (this.shouldAttack(target)) {
+         if (this.settings.get(5) && Minecraft.player.isHandActive() && !Minecraft.player.isBlocking()) {
+            return;
+         }
+
+         this.attackEntityAndSwing(target);
+      }
+
+      double elytraDistance = Manager.FUNCTION_MANAGER.elyrtaPredict.getElytraDistance(target);
+      Vector3d add = new Vector3d(0.0D, MathHelper.clamp(target.getPosY() - (double)target.getHeight(), 0.0D, (double)(target.getHeight() / 2.0F)), 0.0D);
+      Vector3d targetPos = target.getPositionVec().add(add);
+      Minecraft var10000 = mc;
+      Vector3d playerPos = Minecraft.player.getEyePosition(1.0F);
+      Vector3d motionOffset = target.getMotion().mul(elytraDistance, elytraDistance, elytraDistance);
+      Vector3d pos = targetPos.subtract(playerPos);
+      if (Manager.FUNCTION_MANAGER.elyrtaPredict.canPredict(target)) {
+         pos = pos.add(motionOffset);
+      }
+
+      if (this.rotationMode.is("Sloth")) {
+         Vector3d futurePos = target.getPositionVec().add(target.getMotion().scale(8.0D)).add(0.0D, (double)target.getHeight() / 2.0D, 0.0D);
+         var10000 = mc;
+         Vector3d eyePos = Minecraft.player.getEyePosition(1.0F);
+         Vector3d motionDir = target.getMotion().normalize();
+         Vector3d perpendicular = (new Vector3d(-motionDir.z, 0.0D, motionDir.x)).normalize();
+         double offset = (ThreadLocalRandom.current().nextDouble() - 0.5D) * 2.0D;
+         Vector3d offsetPos = futurePos.add(perpendicular.scale(offset));
+         Vector3d direction = offsetPos.subtract(eyePos);
+         float yaw = (float)Math.toDegrees(Math.atan2(direction.z, direction.x)) - 90.0F;
+         float pitch = (float)(-Math.toDegrees(Math.atan2(direction.y, Math.hypot(direction.x, direction.z))));
+         float time = (float)(System.currentTimeMillis() % 4000L) / 4000.0F * 360.0F;
+         yaw += (float)Math.sin((double)(time * 0.02F)) * 1.5F;
+         pitch += (float)Math.cos((double)(time * 0.018F)) * 1.3F;
+         pitch = MathHelper.clamp(pitch, -89.9F, 89.9F);
+         float gcd = SensUtil.getGCDValue();
+         yaw -= (yaw - rotate.x) % gcd;
+         pitch -= (pitch - rotate.y) % gcd;
+         rotate = new Vector2f(yaw, pitch);
+         this.lastYaw = yaw;
+         this.lastPitch = pitch;
+      } else {
+         float shortestYawPath = (float)(((Math.toDegrees(Math.atan2(pos.z, pos.x)) - 90.0D - (double)rotate.x) % 360.0D + 540.0D) % 360.0D - 180.0D);
+         float findPitch = (float)Math.min(90.0D, -Math.toDegrees(Math.atan2(pos.y, Math.hypot(pos.x, pos.z))));
+         float targetYaw = rotate.x + shortestYawPath;
+         float targetPitch = MathHelper.clamp(findPitch, -90.0F, 90.0F);
+         Vector2f correctedRotation = correctRotation(targetYaw, targetPitch);
+         rotate = new Vector2f(correctedRotation.x, correctedRotation.y);
+      }
+
+   }
+
+   public static Vector2f correctRotation(float yaw, float pitch) {
+      if ((yaw != -90.0F || pitch != 90.0F) && yaw != -180.0F) {
+         float gcd = SensUtil.getGCDValue();
+         yaw -= yaw % gcd;
+         pitch -= pitch % gcd;
+         return new Vector2f(yaw, pitch);
+      } else {
+         Minecraft var10002 = mc;
+         Minecraft var10003 = mc;
+         return new Vector2f(Minecraft.player.rotationYaw, Minecraft.player.rotationPitch);
+      }
+   }
+
+   private boolean isPlayerBetweenPoints(Vector3d playerPos, Vector3d point1, Vector3d point2) {
+      double distToPoint1 = playerPos.distanceTo(point1);
+      double distToPoint2 = playerPos.distanceTo(point2);
+      double distBetweenPoints = point1.distanceTo(point2);
+      double tolerance = 1.0D;
+      double totalDist = distToPoint1 + distToPoint2;
+      return Math.abs(totalDist - distBetweenPoints) < tolerance;
+   }
+
+   public boolean shouldPlayerFalling() {
+      return AuraUtil.isPlayerFalling(this.settings.get("Только критами"), this.settings.get("Умные криты"));
+   }
+
+   public double attackDistance() {
+      return Math.max(mc.playerController.extendedReach() ? 6.0D : 3.0D, (double)distance.getValue().floatValue());
+   }
+
+   private void findTarget(CUseEntityPacket packet) {
+      if (mc.world != null && Minecraft.player != null) {
+         Entity var3 = packet.getEntityFromWorld(mc.world);
+         if (var3 instanceof PlayerEntity) {
+            PlayerEntity player = (PlayerEntity)var3;
+            if (player != target) {
+               target = player;
+            }
+         }
+      }
+
+   }
+
+   @Compile
+   private native void setRotation(LivingEntity var1, boolean var2);
+
+   private void hollyworld(LivingEntity base, boolean attack) {
+      Vector3d vec3d = AuraUtil.getVectorHoly(target);
+      double diffX = vec3d.x;
+      double diffY = vec3d.y;
+      double diffZ = vec3d.z;
+      float[] rotations = new float[]{(float)Math.toDegrees(Math.atan2(diffZ, diffX)) - 90.0F, (float)(-Math.toDegrees(Math.atan2(diffY, Math.hypot(diffX, diffZ))))};
+      float deltaYaw = MathHelper.wrapDegrees(MathUtil.calculateDelta(rotations[0], rotate.x));
+      float deltaPitch = MathUtil.calculateDelta(rotations[1], rotate.y);
+      float limitedYaw = Math.min(Math.max(Math.abs(deltaYaw), 1.0F), 360.0F);
+      float limitedPitch = Math.min(Math.max(Math.abs(deltaPitch), 1.0F), 90.0F);
+      float finalYaw = rotate.x + (deltaYaw > 0.0F ? limitedYaw : -limitedYaw) + RandUtils.LegitFloat(-1.0F, 1.0F, RandUtils.PatternMode.HUMAN_TREMOR);
+      float finalPitch = MathHelper.clamp(rotate.y + (deltaPitch > 0.0F ? limitedPitch : -limitedPitch) + RandUtils.LegitFloat(-1.0F, 1.0F, RandUtils.PatternMode.HUMAN_TREMOR), -90.0F, 90.0F);
+      float gcd = GCDUtil.getGCDValue();
+      finalYaw = (float)((double)finalYaw - (double)(finalYaw - rotate.x) % (double)gcd);
+      finalPitch = (float)((double)finalPitch - (double)(finalPitch - rotate.y) % (double)gcd);
+      rotate = new Vector2f(finalYaw, finalPitch);
+   }
+
+   private void onPacket(EventPacket e) {
+      IPacket var3 = e.getPacket();
+      if (var3 instanceof CUseEntityPacket) {
+         CUseEntityPacket packet = (CUseEntityPacket)var3;
+         this.findTarget(packet);
+      }
+
+      if (this.rotationMode.is("Sloth")) {
+         var3 = e.getPacket();
+         if (var3 instanceof SPlaySoundEffectPacket) {
+            SPlaySoundEffectPacket soundPacket = (SPlaySoundEffectPacket)var3;
+            SoundEvent sound = soundPacket.getSound();
+            if (sound == SoundEvents.ENTITY_PLAYER_ATTACK_CRIT || sound == SoundEvents.ENTITY_PLAYER_ATTACK_STRONG || sound == SoundEvents.ENTITY_PLAYER_ATTACK_WEAK || sound == SoundEvents.ENTITY_PLAYER_ATTACK_NODAMAGE || sound == SoundEvents.ENTITY_PLAYER_ATTACK_KNOCKBACK || sound == SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP) {
+               double soundX = soundPacket.getX();
+               double soundY = soundPacket.getY();
+               double soundZ = soundPacket.getZ();
+               double playerX = Minecraft.player.getPosX();
+               double playerY = Minecraft.player.getPosY();
+               double playerZ = Minecraft.player.getPosZ();
+               double distance = Math.sqrt((soundX - playerX) * (soundX - playerX) + (soundY - playerY) * (soundY - playerY) + (soundZ - playerZ) * (soundZ - playerZ));
+               if (distance < 5.0D) {
+                  this.attackSoundReceived = true;
+                  this.slothRaytraceNext = false;
+               }
+            }
+         }
+      }
+
+   }
+
+   private float[] calculateRotations(LivingEntity target) {
+      double deltaX = target.getPosX() - Minecraft.player.getPosX();
+      double deltaY = target.getPosY() + (double)target.getEyeHeight() - (Minecraft.player.getPosY() + (double)Minecraft.player.getEyeHeight());
+      double deltaZ = target.getPosZ() - Minecraft.player.getPosZ();
+      double distance = Math.sqrt(deltaX * deltaX + deltaZ * deltaZ);
+      float yaw = (float)Math.toDegrees(Math.atan2(deltaZ, deltaX)) - 90.0F;
+      float pitch = (float)(-Math.toDegrees(Math.atan2(deltaY, distance)));
+      return new float[]{yaw, pitch};
+   }
+
+   public float wrapLerp(float step, float input, float target) {
+      return input + step * MathHelper.wrapDegrees(target - input);
+   }
+
+   private void attackEntityAndSwing(LivingEntity targetEntity) {
+      if (!this.settings.get(5) || !Minecraft.player.isHandActive() || Minecraft.player.isBlocking()) {
+         if (this.settings.get(1) && Minecraft.player.isBlocking()) {
+            mc.playerController.onStoppedUsingItem(Minecraft.player);
+         }
+
+         boolean sprint = false;
+         boolean var10000;
+         if (!Minecraft.player.isActualySwimming() && (!Minecraft.player.isSwimming() || !Minecraft.player.areEyesInFluid(FluidTags.WATER)) && !Minecraft.player.areEyesInFluid(FluidTags.LAVA)) {
+            var10000 = false;
+         } else {
+            var10000 = true;
+         }
+
+         if (this.sprintMode.is("Обычный") && CEntityActionPacket.lastUpdatedSprint && !Minecraft.player.isInWater()) {
+            Minecraft.player.connection.sendPacket(new CEntityActionPacket(Minecraft.player, CEntityActionPacket.Action.STOP_SPRINTING));
+            sprint = true;
+         }
+
+         this.ticksUntilNextAttack = this.rotationMode.is("Spooky") ? 4.0F : 3.0F;
+         if (!this.rotationMode.is("FunTime") && !this.rotationMode.is("Spooky") && !this.rotationMode.is("HolyWorld")) {
+            if (this.rotationMode.is("Sloth") && this.slothRaytraceNext) {
+               if (!this.rayTrace()) {
+                  return;
+               }
+
+               this.slothRaytraceNext = false;
+            }
+         } else if (!this.rayTrace()) {
+            return;
+         }
+
+         Minecraft var10001;
+         Minecraft var22;
+         if (this.rwbupas.get() && !this.canAttackThroughWalls(targetEntity)) {
+            try {
+               Aura var21 = Manager.FUNCTION_MANAGER.auraFunction;
+               if (target != null) {
+                  var22 = mc;
+                  Vector3d eye = Minecraft.player.getEyePosition(1.0F);
+                  Vector3d aimPoint = this.getAimPointForRotation(targetEntity);
+                  Vector3d var23;
+                  if (aimPoint != null) {
+                     var23 = aimPoint;
+                  } else {
+                     var10001 = mc;
+                     var23 = eye.add(Minecraft.player.getLookVec().scale(6.0D));
+                  }
+
+                  Vector3d rayEnd = var23;
+                  Vector3d dirVec = rayEnd.subtract(eye).normalize();
+                  double dirX = dirVec.x;
+                  double dirY = dirVec.y;
+                  double dirZ = dirVec.z;
+                  Vector3d currentStart = eye;
+                  int maxSteps = 2;
+
+                  for(int i = 0; i < maxSteps; ++i) {
+                     Minecraft var10007 = mc;
+                     RayTraceResult rr = mc.world.rayTraceBlocks(new RayTraceContext(currentStart, rayEnd, RayTraceContext.BlockMode.COLLIDER, RayTraceContext.FluidMode.NONE, Minecraft.player));
+                     if (rr == null || rr.getType() != RayTraceResult.Type.BLOCK) {
+                        break;
+                     }
+
+                     BlockRayTraceResult br = (BlockRayTraceResult)rr;
+                     mc.playerController.spoofInstantDig(br.getPos(), br.getFace());
+                     Vector3d hit = br.getHitVec();
+                     currentStart = new Vector3d(hit.x + dirX * 0.05D, hit.y + dirY * 0.05D, hit.z + dirZ * 0.05D);
+                     if (currentStart.squareDistanceTo(rayEnd) < 0.0025D) {
+                        break;
+                     }
+                  }
+               }
+            } catch (Throwable var20) {
+            }
+         }
+
+         if (this.settings.get(2)) {
+            this.breakShield(targetEntity);
+         }
+
+         this.cpsLimit = System.currentTimeMillis() + (long)(this.rotationMode.is("HolyWorld") ? 506 : 477);
+         if (this.rotationMode.is("Sloth")) {
+            this.lastAttackTime = System.currentTimeMillis();
+            this.attackSoundReceived = false;
+         }
+
+         var10001 = mc;
+         mc.playerController.attackEntity(Minecraft.player, targetEntity);
+         var22 = mc;
+         Minecraft.player.swingArm(Hand.MAIN_HAND);
+         if (sprint) {
+            Minecraft.player.connection.sendPacket(new CEntityActionPacket(Minecraft.player, CEntityActionPacket.Action.START_SPRINTING));
+         }
+
+      }
+   }
+
+   private Vector3d getAimPointForRotation(LivingEntity targetEntity) {
+      if (targetEntity == null) {
+         return null;
+      } else {
+         Vector3d base = targetEntity.getPositionVec().add(0.0D, (double)(targetEntity.getHeight() / 1.3F), 0.0D);
+         base = base.add(targetEntity.getPosX() - targetEntity.lastTickPosX, targetEntity.getPosY() - targetEntity.lastTickPosY, targetEntity.getPosZ() - targetEntity.lastTickPosZ);
+         return base;
+      }
+   }
+
+   public boolean rayTraceNone() {
+      return RayTraceUtil.rayTraceEntity(Minecraft.player.rotationYaw, Minecraft.player.rotationPitch, this.attackDistance(), target);
+   }
+
+   public boolean rayTrace() {
+      return RayTraceUtil.rayTraceEntity(rotate.x, rotate.y, this.attackDistance(), target);
+   }
+
+   private void breakShield(LivingEntity target) {
+      if (target instanceof PlayerEntity) {
+         PlayerEntity entity = (PlayerEntity)target;
+         if (target.isActiveItemStackBlocking(3) && !entity.isSpectator() && !entity.isCreative()) {
+            Item item = null;
+
+            for(int i = 0; i < 36; ++i) {
+               Minecraft var10000 = mc;
+               if (Minecraft.player.inventory.getStackInSlot(i).getItem() instanceof AxeItem) {
+                  var10000 = mc;
+                  item = Minecraft.player.inventory.getStackInSlot(i).getItem();
+                  break;
+               }
+            }
+
+            if (item != null) {
+               InventoryUtils.inventorySwapClick(item, false, InventoryUtils.UseType.ATTACK, (PlayerEntity)target, (BlockPos)null);
+            }
+         }
+      }
+
+   }
+
+   private boolean shouldAttack(LivingEntity targetEntity) {
+      boolean var2;
+      if (this.canAttack() && targetEntity != null && this.cpsLimit <= this.cachedCurrentTime) {
+         Minecraft var10000 = mc;
+         if (Minecraft.player.getCooledAttackStrength(0.5F) >= 0.95F) {
+            var2 = true;
+            return var2;
+         }
+      }
+
+      var2 = false;
+      return var2;
+   }
+
+   public boolean canAttack() {
+      boolean inSnow = false;
+      boolean inBerryBush = false;
+      BlockPos feetPos = new BlockPos(Minecraft.player.getPosX(), Minecraft.player.getPosY(), Minecraft.player.getPosZ());
+      if (mc.world.getBlockState(feetPos).getBlock() == Blocks.SNOW) {
+         int snowLayers = (Integer)mc.world.getBlockState(feetPos).get(SnowBlock.LAYERS);
+         if (snowLayers == 2) {
+            inSnow = true;
+         }
+      }
+
+      boolean currentlyOnGround = Minecraft.player.isOnGround();
+      if (currentlyOnGround && !this.wasOnGround) {
+         this.timeOnGround = System.currentTimeMillis();
+      } else if (!currentlyOnGround && this.wasOnGround && mc.gameSettings.keyBindJump.isKeyDown()) {
+         this.lastJumpTime = System.currentTimeMillis();
+      } else if (!currentlyOnGround) {
+         this.timeOnGround = 0L;
+      }
+
+      boolean blockAbove;
+      boolean standingOnTrapdoor;
+      Minecraft var10000;
+      boolean var26;
+      label191: {
+         this.wasOnGround = currentlyOnGround;
+         BlockPos headPosAbove = new BlockPos(Minecraft.player.getPosX(), Minecraft.player.getPosY() + 1.5D, Minecraft.player.getPosZ());
+         blockAbove = mc.world.getBlockState(headPosAbove).getBlock() != Blocks.AIR;
+         BlockPos blockBelow = new BlockPos(Minecraft.player.getPosX(), Minecraft.player.getPosY() - 1.0D, Minecraft.player.getPosZ());
+         standingOnTrapdoor = mc.world.getBlockState(blockBelow).getBlock() instanceof TrapDoorBlock;
+         boolean trapdoorAbove = mc.world.getBlockState(headPosAbove).getBlock() instanceof TrapDoorBlock;
+         if (this.settings.get(3)) {
+            var10000 = mc;
+            if (Minecraft.player.isOnGround() && !mc.gameSettings.keyBindJump.isKeyDown()) {
+               var26 = true;
+               break label191;
+            }
+         }
+
+         var26 = false;
+      }
+
+      boolean onSpace = var26;
+      float elytradistance1 = 0.0F;
+      float elytraSpeed = 0.0F;
+      if (Minecraft.player.isElytraFlying()) {
+         elytraSpeed = (float)Math.sqrt(Minecraft.player.getMotion().x * Minecraft.player.getMotion().x + Minecraft.player.getMotion().z * Minecraft.player.getMotion().z);
+         elytradistance1 = this.elytradist.getValue().floatValue() - elytraSpeed * 0.1F;
+      }
+
+      var10000 = mc;
+      ClientPlayerEntity var28 = Minecraft.player;
+      float var10001;
+      if (Manager.FUNCTION_MANAGER.auraFunction.rotationMode.is("Spooky")) {
+         var10001 = RandUtils.LegitFloat(0.97F, 1.0F, RandUtils.PatternMode.MICRO_CORRECTIONS);
+      } else if (Manager.FUNCTION_MANAGER.syncTps.state) {
+         SyncTps var27 = Manager.FUNCTION_MANAGER.syncTps;
+         var10001 = SyncTps.adjustTicks;
+      } else {
+         var10001 = 0.95F;
+      }
+
+      float attackStrength;
+      label182: {
+         attackStrength = var28.getCooledAttackStrength(var10001);
+         var10000 = mc;
+         if (!(Minecraft.player.fallDistance < 0.76F)) {
+            var10000 = mc;
+            if (!(Minecraft.player.fallDistance > 1.15F)) {
+               var10000 = mc;
+               if (!Minecraft.player.isElytraFlying()) {
+                  var26 = false;
+                  break label182;
+               }
+            }
+         }
+
+         var26 = true;
+      }
+
+      boolean antisync;
+      label228: {
+         antisync = var26;
+         var10000 = mc;
+         double var30 = (double)((int)Minecraft.player.getPosY());
+         Minecraft var29 = mc;
+         double yDiff = var30 - Minecraft.player.getPosY();
+         boolean bl4 = yDiff == -0.01250004768371582D;
+         boolean bl5 = yDiff == -0.1875D;
+         float mb = MathUtil.randomizeFloat(0.001F, 0.008F);
+         var10000 = mc;
+         if (!(Minecraft.player.fallDistance > (this.rotationMode.is("Spooky") ? (float)(Math.random() * (double)mb) : 0.0F)) && !Minecraft.player.isOnLadder() && (!Minecraft.player.isInWater() || !Minecraft.player.areEyesInFluid(FluidTags.WATER)) && !Minecraft.player.isRidingHorse()) {
+            label219: {
+               if (!Minecraft.player.isInWater() && (bl5 || bl4)) {
+                  var10000 = mc;
+                  if (!Minecraft.player.isSneaking()) {
+                     break label219;
+                  }
+               }
+
+               if (!Minecraft.player.abilities.isFlying && !Minecraft.player.isElytraFlying() && !Minecraft.player.isPotionActive(Effects.LEVITATION)) {
+                  label222: {
+                     var10000 = mc;
+                     if (Minecraft.player.isInLava() && !Manager.FUNCTION_MANAGER.packetCriticals.state) {
+                        var10000 = mc;
+                        if (Minecraft.player.areEyesInFluid(FluidTags.LAVA)) {
+                           break label222;
+                        }
+                     }
+
+                     var10000 = mc;
+                     if (!Minecraft.player.isInWeb() && !inSnow && !inBerryBush && (!standingOnTrapdoor || !blockAbove)) {
+                        var26 = false;
+                        break label228;
+                     }
+                  }
+               }
+            }
+         }
+
+         var26 = true;
+      }
+
+      boolean reasonForAttack = var26;
+      if (!(this.getDistance(target) >= (double)distance.getValue().floatValue() - (double)elytradistance1) && !(Minecraft.player.getCooledAttackStrength(attackStrength) < (this.rotationMode.is("Spooky") ? RandUtils.LegitFloat(0.87F, 0.91F, RandUtils.PatternMode.MICRO_CORRECTIONS) : 0.95F))) {
+         if (Manager.FUNCTION_MANAGER.freeCam.player != null) {
+            return true;
+         } else {
+            var10000 = mc;
+            if (!Minecraft.player.isSneaking() && blockAbove && Minecraft.player.isForcedDown() && !Minecraft.player.collidedVertically) {
+               return true;
+            } else if (!reasonForAttack && this.settings.get(0)) {
+               if (!onSpace) {
+                  label243: {
+                     if (!inBerryBush) {
+                        if (Manager.FUNCTION_MANAGER.packetCriticals.state && Manager.FUNCTION_MANAGER.packetCriticals.mode.is("Grim 1.17+")) {
+                           if (!Minecraft.player.isOnGround()) {
+                              break label243;
+                           }
+                        } else if (!Minecraft.player.isOnGround() && Minecraft.player.fallDistance > 0.0F && antisync) {
+                           break label243;
+                        }
+                     }
+
+                     var26 = false;
+                     return var26;
+                  }
+               }
+
+               var26 = true;
+               return var26;
+            } else {
+               return true;
+            }
+         }
+      } else {
+         return false;
+      }
+   }
+
+   public static float bpstarget() {
+      double distance = Math.sqrt(Math.pow(target.getPosX() - target.prevPosX, 2.0D) + Math.pow(target.getPosY() - target.prevPosY, 2.0D) + Math.pow(target.getPosZ() - target.prevPosZ, 2.0D));
+      float bps = (float)(distance * (double)mc.timer.timerSpeed * 20.0D);
+      return (float)Math.round(bps * 10.0F) / 10.2F;
+   }
+
+   private LivingEntity findPriorityTarget() {
+      String priorityTargetName = TargetCmd.getPriorityTargetName();
+      if (priorityTargetName == null) {
+         return null;
+      } else if (this.cachedPriorityTarget != null && priorityTargetName.equals(this.lastPriorityName) && this.cachedPriorityTarget.isAlive() && this.isValidTarget(this.cachedPriorityTarget)) {
+         return this.cachedPriorityTarget;
+      } else {
+         this.lastPriorityName = priorityTargetName;
+         Iterator var2 = mc.world.getPlayers().iterator();
+
+         PlayerEntity p;
+         do {
+            if (!var2.hasNext()) {
+               this.cachedPriorityTarget = null;
+               return null;
+            }
+
+            p = (PlayerEntity)var2.next();
+         } while(!p.getName().getString().equalsIgnoreCase(priorityTargetName) || !this.isValidTarget(p));
+
+         this.cachedPriorityTarget = p;
+         return p;
+      }
+   }
+
+   private LivingEntity findTarget() {
+      long now = this.cachedCurrentTime;
+      if (now - this.lastTargetUpdate > 100L || target == null || !this.isValidTarget(target)) {
+         this.validTargets.clear();
+         this.updateValidTargets();
+         this.lastTargetUpdate = now;
+      }
+
+      if (this.validTargets.isEmpty()) {
+         return null;
+      } else {
+         String priority = TargetCmd.getPriorityTargetName();
+         if (priority != null) {
+            Iterator var4 = this.validTargets.iterator();
+
+            while(var4.hasNext()) {
+               LivingEntity e = (LivingEntity)var4.next();
+               if (e instanceof PlayerEntity) {
+                  PlayerEntity p = (PlayerEntity)e;
+                  if (p.getName().getString().equalsIgnoreCase(priority)) {
+                     return e;
+                  }
+               }
+            }
+         }
+
+         if (this.validTargets.size() > 1 && !"Дистанция".equals(this.sortMode.get())) {
+            this.sortTargets(this.validTargets);
+         }
+
+         return (LivingEntity)this.validTargets.get(0);
+      }
+   }
+
+   private void sortTargets(List<LivingEntity> targets) {
+      String var2 = this.sortMode.get();
+      byte var3 = -1;
+      switch(var2.hashCode()) {
+      case -1397728228:
+         if (var2.equals("Здоровье")) {
+            var3 = 3;
+         }
+         break;
+      case 968900751:
+         if (var2.equals("Поле зрения")) {
+            var3 = 1;
+         }
+         break;
+      case 1011379203:
+         if (var2.equals("Умная")) {
+            var3 = 0;
+         }
+         break;
+      case 1835963915:
+         if (var2.equals("Дистанция")) {
+            var3 = 2;
+         }
+      }
+
+      switch(var3) {
+      case 0:
+         targets.sort(Comparator.comparingDouble($hello142_proxy143(this)).thenComparingDouble($hello143_proxy144(this)).thenComparingDouble($hello144_proxy145(this)));
+         break;
+      case 1:
+         targets.sort(Comparator.comparingDouble($hello145_proxy146(this)));
+         break;
+      case 2:
+         targets.sort(Comparator.comparingDouble($hello146_proxy147(this)));
+         break;
+      case 3:
+         targets.sort(Comparator.comparingDouble($hello147_proxy148(this)));
+      }
+
+   }
+
+   private double getEntityArmorCached(PlayerEntity player) {
+      Long time = (Long)this.armorCacheTime.get(player);
+      if (time != null && System.currentTimeMillis() - time < 500L) {
+         Double cached = (Double)this.armorCache.get(player);
+         if (cached != null) {
+            return cached;
+         }
+      }
+
+      double armor = 0.0D;
+      Iterator var5 = player.inventory.armorInventory.iterator();
+
+      while(var5.hasNext()) {
+         ItemStack stack = (ItemStack)var5.next();
+         Item var8 = stack.getItem();
+         if (var8 instanceof ArmorItem) {
+            ArmorItem a = (ArmorItem)var8;
+            armor += (double)a.getDamageReduceAmount();
+            armor += (double)EnchantmentHelper.getEnchantmentLevel(Enchantments.PROTECTION, stack) * 0.25D;
+         }
+      }
+
+      this.armorCache.put(player, armor);
+      this.armorCacheTime.put(player, System.currentTimeMillis());
+      return armor;
+   }
+
+   private void updateValidTargets() {
+      double maxDist = (double)(distance.getValue().floatValue() + this.rotateDistance.getValue().floatValue() + (Minecraft.player.isElytraFlying() ? this.elytrarotate.getValue().floatValue() : 0.0F));
+      maxDist *= maxDist;
+      Iterator var3 = mc.world.getEntitiesWithinAABB(LivingEntity.class, Minecraft.player.getBoundingBox().grow(maxDist)).iterator();
+
+      while(var3.hasNext()) {
+         Entity entity = (Entity)var3.next();
+         if (entity instanceof LivingEntity) {
+            LivingEntity living = (LivingEntity)entity;
+            if (this.isValidTarget(living)) {
+               this.validTargets.add(living);
+            }
+         }
+      }
+
+   }
+
+   private double getHealth(LivingEntity entity) {
+      return (double)(entity.getHealth() + entity.getAbsorptionAmount());
+   }
+
+   private double getFOV(LivingEntity entity) {
+      float[] rotations = this.calculateRotations(entity);
+      float targetYaw = rotations[0];
+      float targetPitch = rotations[1];
+      float currentYaw = Minecraft.player.rotationYaw;
+      float currentPitch = Minecraft.player.rotationPitch;
+      float yawDiff = Math.abs(MathHelper.wrapDegrees(targetYaw - currentYaw));
+      float pitchDiff = Math.abs(targetPitch - currentPitch);
+      return Math.sqrt((double)(yawDiff * yawDiff + pitchDiff * pitchDiff));
+   }
+
+   private boolean isValidTarget(LivingEntity base) {
+      if (base instanceof ClientPlayerEntity) {
+         return false;
+      } else if (base.ticksExisted < 3) {
+         return false;
+      } else if (!this.settings.get(4) && !this.canAttackThroughWalls(base)) {
+         return false;
+      } else {
+         float elytrarotate1 = 0.0F;
+         if (Minecraft.player.isElytraFlying()) {
+            elytrarotate1 = this.elytrarotate.getValue().floatValue();
+         }
+
+         if (!Minecraft.player.isElytraFlying()) {
+            elytrarotate1 = 0.0F;
+         }
+
+         Minecraft var10000 = mc;
+         if (Minecraft.player.getDistanceEyePos(base) > (double)(distance.getValue().floatValue() + this.rotateDistance.getValue().floatValue() + elytrarotate1)) {
+            return false;
+         } else {
+            if (base instanceof PlayerEntity) {
+               PlayerEntity p = (PlayerEntity)base;
+               if (AntiBot.checkBot(base)) {
+                  return false;
+               }
+
+               String playerName = base.getName().getString();
+               if (!this.targets.get("Друзья") && Manager.FRIEND_MANAGER.isFriend(playerName)) {
+                  return false;
+               }
+
+               String var5 = p.getName().getString();
+               Minecraft var10001 = mc;
+               if (var5.equalsIgnoreCase(Minecraft.player.getName().getString())) {
+                  return false;
+               }
+            }
+
+            if (base instanceof PlayerEntity && !this.targets.get("Игроки")) {
+               return false;
+            } else if (base instanceof PlayerEntity && base.getTotalArmorValue() == 0 && !this.targets.get("Голые")) {
+               return false;
+            } else if (base instanceof PlayerEntity && base.isInvisible() && base.getTotalArmorValue() == 0 && !this.targets.get("Голые невидимки")) {
+               return false;
+            } else if (base instanceof PlayerEntity && base.isInvisible() && !this.targets.get("Невидимки")) {
+               return false;
+            } else if (!this.targets.get("Мобы") && base instanceof MobEntity) {
+               return false;
+            } else {
+               return !base.isInvulnerable() && base.isAlive() && !(base instanceof ArmorStandEntity);
+            }
+         }
+      }
+   }
+
+   private boolean canAttackThroughWalls(LivingEntity targetEntity) {
+      Vector3d targetVec = targetEntity.getPositionVec().add(0.0D, (double)targetEntity.getEyeHeight(), 0.0D);
+      Vector3d playerVec = Minecraft.player.getPositionVec().add(0.0D, (double)Minecraft.player.getEyeHeight(), 0.0D);
+      RayTraceResult result = mc.world.rayTraceBlocks(new RayTraceContext(playerVec, targetVec, RayTraceContext.BlockMode.COLLIDER, RayTraceContext.FluidMode.NONE, Minecraft.player));
+      return result.getType() == RayTraceResult.Type.MISS;
+   }
+
+   private double getDistance(LivingEntity entity) {
+      return AuraUtil.getVector(entity).length();
+   }
+
+   public double getEntityArmor(PlayerEntity target) {
+      double totalArmor = 0.0D;
+      Iterator var4 = target.inventory.armorInventory.iterator();
+
+      while(var4.hasNext()) {
+         ItemStack armorStack = (ItemStack)var4.next();
+         if (armorStack != null && armorStack.getItem() instanceof ArmorItem) {
+            totalArmor += this.getProtectionLvl(armorStack);
+         }
+      }
+
+      return totalArmor;
+   }
+
+   public double getEntityHealth(Entity ent) {
+      if (ent instanceof PlayerEntity) {
+         PlayerEntity player = (PlayerEntity)ent;
+         double armorValue = this.getEntityArmor(player) / 20.0D;
+         return (double)(player.getHealth() + player.getAbsorptionAmount()) * armorValue;
+      } else if (ent instanceof LivingEntity) {
+         LivingEntity livingEntity = (LivingEntity)ent;
+         return (double)(livingEntity.getHealth() + livingEntity.getAbsorptionAmount());
+      } else {
+         return 0.0D;
+      }
+   }
+
+   private double getProtectionLvl(ItemStack stack) {
+      ArmorItem armor = (ArmorItem)stack.getItem();
+      double damageReduce = (double)armor.getDamageReduceAmount();
+      if (stack.isEnchanted()) {
+         damageReduce += (double)EnchantmentHelper.getEnchantmentLevel(Enchantments.PROTECTION, stack) * 0.25D;
+      }
+
+      return damageReduce;
+   }
+
+   public void onEnable() {
+      super.onEnable();
+      this.visualRotate = new Vector2f(Minecraft.player.rotationYaw, Minecraft.player.rotationPitch);
+   }
+
+   public void onDisable() {
+      rotate = new Vector2f(Minecraft.player.rotationYaw, Minecraft.player.rotationPitch);
+      this.visualRotate = new Vector2f(Minecraft.player.rotationYaw, Minecraft.player.rotationPitch);
+      target = null;
+      obgon = false;
+      this.isSpinning = false;
+      this.spinProgress = 0.0F;
+      this.slothRaytraceNext = false;
+      super.onDisable();
+   }
+
+   public static LivingEntity getTarget() {
+      return target;
+   }
+
+   public StopWatch getStopWatch() {
+      return this.stopWatch;
+   }
+
+   static {
+      NuymMain.init();
+      NuymMain.monoton_module_impl_combat_Aura_initializer();
+   }
+
+   public static native void monoton_module_impl_combat_Aura_initializer();
+
+   private static Supplier $hello139_proxy140(Aura var0) {
+      return () -> {
+         return !this.rotationMode.is("FunTime");
+      };
+   }
+
+   private static Supplier $hello140_proxy141(Aura var0) {
+      return () -> {
+         return !this.rotationMode.is("FunTime");
+      };
+   }
+
+   private static Supplier $hello141_proxy142(Aura var0) {
+      return () -> {
+         return this.settings.get("Бить через стены");
+      };
+   }
+
+   private static ToDoubleFunction $hello142_proxy143(Aura var0) {
+      return (e) -> {
+         if (e instanceof PlayerEntity) {
+            PlayerEntity p = (PlayerEntity)e;
+            return p.getItemStackFromSlot(EquipmentSlotType.CHEST).getItem() == Items.ELYTRA ? Double.MIN_VALUE : -this.getEntityArmorCached(p);
+         } else {
+            return (double)(-e.getTotalArmorValue());
+         }
+      };
+   }
+
+   private static ToDoubleFunction $hello143_proxy144(Aura var0) {
+      return (e) -> {
+         return this.getEntityHealth(e);
+      };
+   }
+
+   private static ToDoubleFunction $hello144_proxy145(Aura var0) {
+      return var0::getDistance;
+   }
+
+   private static ToDoubleFunction $hello145_proxy146(Aura var0) {
+      return var0::getFOV;
+   }
+
+   private static ToDoubleFunction $hello146_proxy147(Aura var0) {
+      return var0::getDistance;
+   }
+
+   private static ToDoubleFunction $hello147_proxy148(Aura var0) {
+      return var0::getHealth;
+   }
+}
